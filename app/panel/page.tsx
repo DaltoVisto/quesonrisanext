@@ -3,7 +3,8 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { db } from "@/lib/firebase";
+import { signOut } from "firebase/auth";
+import { auth, db } from "@/lib/firebase";
 import { collection, addDoc, getDocs, query, where } from "firebase/firestore";
 
 export default function PanelPage() {
@@ -117,9 +118,15 @@ export default function PanelPage() {
     }
   };
 
-  const handleLogout = () => {
-    localStorage.clear();
-    router.push("/");
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      localStorage.removeItem("session");
+      router.replace("/");
+    } catch (error) {
+      console.error("No se pudo cerrar la sesión de Firebase:", error);
+      alert("No se pudo cerrar la sesión. Intentá nuevamente.");
+    }
   };
 
   const hoy = new Date().toISOString().split("T")[0];
