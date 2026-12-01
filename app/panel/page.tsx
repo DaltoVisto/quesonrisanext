@@ -229,20 +229,20 @@ export default function PanelPage() {
 
   return (
     <div className="flex flex-col min-h-screen">
-      <header className="bg-white px-8 py-4 shadow-sm flex justify-between items-center">
-        <Link href="/" className="text-2xl font-bold text-sky-500">
+      <header className="bg-white px-4 sm:px-8 py-3 sm:py-4 shadow-sm flex justify-between items-center gap-3">
+        <Link href="/" className="text-xl sm:text-2xl font-bold text-sky-500">
           Qué Sonrisa ✨
         </Link>
-        <nav className="flex items-center gap-4">
-          <span className="font-semibold text-slate-800">Panel Paciente</span>
-          <button onClick={handleLogout} className="text-red-500 font-medium hover:underline">
+        <nav className="flex items-center gap-3 sm:gap-4 text-sm sm:text-base">
+          <span className="hidden sm:inline font-semibold text-slate-800">Panel Paciente</span>
+          <button onClick={handleLogout} className="text-red-500 font-medium hover:underline whitespace-nowrap">
             Cerrar Sesión
           </button>
         </nav>
       </header>
 
-      <main className="flex-1 bg-white py-16 px-4">
-        <div className="max-w-2xl mx-auto space-y-10">
+      <main className="flex-1 bg-white py-8 sm:py-16 px-4">
+        <div className="max-w-2xl mx-auto space-y-8 sm:space-y-10">
           {aviso && (
             <div
               role="alert"
@@ -254,15 +254,15 @@ export default function PanelPage() {
             </div>
           )}
 
-          <div className="bg-slate-50 p-8 rounded-2xl shadow-md border border-slate-200">
-            <h2 className="text-2xl font-bold text-slate-900 mb-1">Reserva tu Turno en Línea</h2>
+          <div className="bg-slate-50 p-5 sm:p-8 rounded-2xl shadow-md border border-slate-200">
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mb-1">Reserva tu Turno en Línea</h2>
             <p className="text-slate-500 text-sm mb-6">
               Elegí el día y horario disponible para tu consulta odontológica.
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
+                <div className="min-w-0">
                   <label className="block text-sm font-medium mb-1">Día de atención</label>
                   <input
                     type="date"
@@ -271,19 +271,19 @@ export default function PanelPage() {
                     value={fecha}
                     onChange={handleFechaChange}
                     required
-                    className="w-full p-3 bg-white border border-slate-300 rounded-xl outline-none focus:border-sky-500"
+                    className="w-full min-w-0 p-3 bg-white border border-slate-300 rounded-xl outline-none focus:border-sky-500"
                   />
                   <small className="text-xs text-slate-500 mt-1 block">Atendemos: Martes y Jueves</small>
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label className="block text-sm font-medium mb-1">Horarios disponibles</label>
                   <select
                     value={hora}
                     onChange={(e) => setHora(e.target.value)}
                     disabled={!fecha || loadingHorarios || horariosDisponibles.length === 0}
                     required
-                    className="w-full p-3 bg-white border border-slate-300 rounded-xl outline-none focus:border-sky-500 disabled:bg-slate-100"
+                    className="w-full min-w-0 p-3 bg-white border border-slate-300 rounded-xl outline-none focus:border-sky-500 disabled:bg-slate-100"
                   >
                     {!fecha && <option value="">Elige un día primero</option>}
                     {loadingHorarios && <option value="">Cargando horarios...</option>}
@@ -329,7 +329,7 @@ export default function PanelPage() {
           </div>
 
           <section>
-            <h2 className="text-2xl font-bold text-slate-900 mb-4">Mis turnos</h2>
+            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 mb-4">Mis turnos</h2>
             {misTurnos.length === 0 ? (
               <p className="text-slate-500 text-sm">Todavía no tenés turnos reservados.</p>
             ) : (
@@ -337,13 +337,13 @@ export default function PanelPage() {
                 {misTurnos.map((t) => (
                   <li
                     key={t.id}
-                    className="flex items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4"
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-semibold text-slate-800">
                         📅 {fechaLegible(t.fecha)} - ⏰ {t.hora} hs
                       </p>
-                      {t.motivo && <p className="text-sm text-slate-500">{t.motivo}</p>}
+                      {t.motivo && <p className="text-sm text-slate-500 break-words">{t.motivo}</p>}
                       <span className="inline-block mt-1 text-xs font-medium px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 capitalize">
                         {t.estado || "pendiente"}
                       </span>
@@ -351,7 +351,7 @@ export default function PanelPage() {
                     {(t.estado || "pendiente") !== "atendido" && (
                       <button
                         onClick={() => cancelarTurno(t)}
-                        className="text-red-500 font-medium hover:underline text-sm"
+                        className="self-start sm:self-auto text-red-500 font-medium hover:underline text-sm"
                       >
                         Cancelar
                       </button>

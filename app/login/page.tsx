@@ -84,21 +84,21 @@ export default function LoginPage() {
 
   return (
     <div className="flex flex-col min-h-screen">
-      <header className="bg-white px-8 py-4 shadow-sm flex justify-between items-center">
-        <Link href="/" className="text-2xl font-bold text-sky-500">
+      <header className="bg-white px-4 sm:px-8 py-3 sm:py-4 shadow-sm flex justify-between items-center gap-3">
+        <Link href="/" className="text-xl sm:text-2xl font-bold text-sky-500">
           Qué Sonrisa ✨
         </Link>
         <nav>
-          <Link href="/" className="text-slate-500 hover:text-sky-500 font-medium">
+          <Link href="/" className="text-sm sm:text-base text-slate-500 hover:text-sky-500 font-medium">
             Volver al Inicio
           </Link>
         </nav>
       </header>
 
-      <main className="flex-1 flex flex-col justify-center items-center py-12 px-4 bg-emerald-50/50">
-        <h3 className="text-2xl font-bold text-sky-500 mb-6">Ingresar o crear tu cuenta</h3>
+      <main className="flex-1 flex flex-col justify-center items-center py-8 sm:py-12 px-4 bg-emerald-50/50">
+        <h3 className="text-xl sm:text-2xl font-bold text-sky-500 mb-6 text-center">Ingresar o crear tu cuenta</h3>
 
-        <div className="bg-white w-full max-w-md p-8 rounded-3xl shadow-lg border border-slate-200">
+        <div className="bg-white w-full max-w-md p-6 sm:p-8 rounded-3xl shadow-lg border border-slate-200">
           {message && (
             <div
               role="alert"
@@ -119,7 +119,7 @@ export default function LoginPage() {
               disabled={loading}
               className="w-full flex items-center justify-center gap-3 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 font-semibold p-3.5 rounded-xl border border-slate-300 transition shadow-sm"
             >
-              <svg aria-hidden="true" viewBox="0 0 48 48" className="h-5 w-5">
+              <svg aria-hidden="true" viewBox="0 0 48 48" className="h-5 w-5 shrink-0">
                 <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.4 30.3 0 24 0 14.6 0 6.5 5.4 2.6 13.3l7.8 6.1C12.3 13.6 17.6 9.5 24 9.5Z" transform="translate(0 5)" />
                 <path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-3.2-.4-4.7H24v8.9h12.4c-.5 2.8-2.1 5.2-4.5 6.8l7.2 5.6c4.2-3.9 7-9.7 7-16.6Z" />
                 <path fill="#FBBC05" d="M10.4 28.6c-.6-1.4-.9-3-.9-4.6s.3-3.2.9-4.6l-7.8-6.1A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6.1Z" transform="translate(0 5)" />
