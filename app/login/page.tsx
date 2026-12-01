@@ -1,17 +1,18 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { FirebaseError } from "firebase/app";
 import { signInWithPopup } from "firebase/auth";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db, googleProvider } from "@/lib/firebase";
+import { useSession } from "@/lib/useSession";
 
 function getGoogleAuthErrorMessage(error: unknown) {
   if (error instanceof FirebaseError) {
     if (error.code === "auth/unauthorized-domain") {
-      return "Este dominio no está autorizado en Firebase. Agregá localhost a los dominios autorizados.";
+      return "Este dominio no está autorizado en Firebase. Agregá este dominio a los dominios autorizados.";
     }
 
     if (error.code === "auth/operation-not-allowed") {
@@ -42,41 +43,52 @@ export default function LoginPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+  const { user, rol, cargando } = useSession();
+  // Mientras se está ingresando con el botón, la redirección la hace el propio
+  // manejador (después de crear el perfil); esto cubre a quien ya tenía sesión.
+  const entrando = useRef(false);
+
+  useEffect(() => {
+    if (cargando || !user || !rol || entrando.current) return;
+    router.replace(rol === "admin" ? "/admin" : "/panel");
+  }, [cargando, user, rol, router]);
 
   const handleGoogleSignIn = async () => {
+    entrando.current = true;
     setLoading(true);
     setMessage(null);
 
     try {
       googleProvider.setCustomParameters({ prompt: "select_account" });
-      const { user } = await signInWithPopup(auth, googleProvider);
-      const email = user.email?.trim();
+      const { user: usuario } = await signInWithPopup(auth, googleProvider);
+      const email = usuario.email?.trim();
       if (!email) {
         throw new Error("La cuenta de Google no tiene un correo electrónico disponible.");
       }
 
       // El perfil se identifica por UID (users/{uid}), nunca por mail.
-      const perfilRef = doc(db, "users", user.uid);
+      const perfilRef = doc(db, "users", usuario.uid);
       const perfilSnap = await getDoc(perfilRef);
-      let rol = "paciente";
+      let rolPerfil = "paciente";
 
       if (perfilSnap.exists()) {
-        rol = perfilSnap.data().role === "admin" ? "admin" : "paciente";
+        rolPerfil = perfilSnap.data().role === "admin" ? "admin" : "paciente";
       } else {
-        const name = user.displayName || email.split("@")[0];
+        const name = usuario.displayName || email.split("@")[0];
         await setDoc(perfilRef, {
           nombre: name,
-          email,
-          telefono: user.phoneNumber || "",
+          email: usuario.email,
+          telefono: usuario.phoneNumber || "",
           role: "paciente",
           creadoEl: serverTimestamp(),
         });
       }
 
-      router.replace(rol === "admin" ? "/admin" : "/panel");
+      router.replace(rolPerfil === "admin" ? "/admin" : "/panel");
     } catch (error) {
       console.error("No se pudo completar el acceso con Google:", error);
       setMessage(getGoogleAuthErrorMessage(error));
+      entrando.current = false;
     } finally {
       setLoading(false);
     }

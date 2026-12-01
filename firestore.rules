@@ -13,16 +13,40 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    // Horarios de atención: 09:00 a 16:00 cada 30 minutos.
+    function horasValidas() {
+      return ['09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00', '12:30',
+              '13:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00'];
+    }
+
+    // Fecha con formato AAAA-MM-DD.
+    function fechaOk(f) {
+      return f is string
+        && f.matches('^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    // El id de un slot es siempre fecha_HHMM.
+    function idSlotDe(d) {
+      return d.fecha + '_' + d.hora.replace(':', '');
+    }
+
     // Perfiles de usuario. El rol "admin" solo se puede asignar a mano
     // desde la consola de Firebase: nadie puede ascenderse a sí mismo.
     match /users/{uid} {
       allow read: if estaLogueado() && (request.auth.uid == uid || esAdmin());
+
       allow create: if estaLogueado()
         && request.auth.uid == uid
-        && request.resource.data.role == 'paciente';
+        && request.resource.data.keys().hasOnly(['nombre', 'email', 'telefono', 'role', 'creadoEl'])
+        && request.resource.data.role == 'paciente'
+        && request.resource.data.email == request.auth.token.get('email', '')
+        && request.resource.data.creadoEl == request.time;
+
+      // El usuario solo puede editar su nombre y teléfono (nunca el rol ni el mail).
       allow update: if estaLogueado()
         && request.auth.uid == uid
-        && request.resource.data.role == resource.data.role;
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nombre', 'telefono']);
+
       allow delete: if false;
     }
 
@@ -31,18 +55,41 @@ service cloud.firestore {
       allow read: if estaLogueado()
         && (resource.data.userId == request.auth.uid || esAdmin());
 
+      // Un turno solo se crea junto con SU slot (mismo lote de escritura) y
+      // con datos coherentes: el slot tiene que coincidir en fecha, hora,
+      // dueño y turno. Nombre y mail se verifican contra la cuenta de Google.
       allow create: if estaLogueado()
+        && request.resource.data.keys().hasOnly(['nombre', 'email', 'userId', 'fecha', 'hora', 'motivo', 'estado', 'slotId', 'creadoEl'])
+        && request.resource.data.keys().hasAll(['nombre', 'email', 'userId', 'fecha', 'hora', 'motivo', 'estado', 'slotId', 'creadoEl'])
         && request.resource.data.userId == request.auth.uid
+        && request.resource.data.nombre == request.auth.token.get('name', 'Usuario sin nombre')
+        && request.resource.data.email == request.auth.token.get('email', '')
         && request.resource.data.estado == 'pendiente'
-        && request.resource.data.slotId is string
+        && request.resource.data.creadoEl == request.time
+        && request.resource.data.motivo is string
+        && request.resource.data.motivo.size() <= 500
+        && fechaOk(request.resource.data.fecha)
+        && request.resource.data.hora in horasValidas()
+        && request.resource.data.slotId == idSlotDe(request.resource.data)
         && existsAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId))
-        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.userId == request.auth.uid;
+        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.turnoId == turnoId
+        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.fecha == request.resource.data.fecha
+        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.hora == request.resource.data.hora;
 
-      // El admin solo puede cambiar el estado del turno.
-      allow update: if esAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado']);
+      // El admin solo cambia el estado. El paciente solo puede pasar sus
+      // propios turnos pendientes o confirmados a "cancelado" (no se borran).
+      allow update: if (esAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
+          && request.resource.data.estado in ['pendiente', 'confirmado', 'atendido', 'cancelado'])
+        || (estaLogueado()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
+          && request.resource.data.estado == 'cancelado'
+          && resource.data.estado in ['pendiente', 'confirmado']);
 
-      allow delete: if esAdmin() || (estaLogueado() && resource.data.userId == request.auth.uid);
+      // Solo el admin borra turnos.
+      allow delete: if esAdmin();
     }
 
     // Un documento por horario ocupado (id = fecha_HHMM). Como "create" falla
@@ -50,11 +97,27 @@ service cloud.firestore {
     // Solo guarda fecha/hora: no expone datos personales de otros pacientes.
     match /slots/{slotId} {
       allow read: if estaLogueado();
+
+      // Un slot solo se crea junto con su turno (mismo lote de escritura):
+      // no se pueden crear slots sueltos para bloquear la agenda.
       allow create: if estaLogueado()
+        && request.resource.data.keys().hasOnly(['fecha', 'hora', 'userId', 'turnoId'])
         && request.resource.data.userId == request.auth.uid
-        && slotId == request.resource.data.fecha + '_' + request.resource.data.hora.replace(':', '');
+        && fechaOk(request.resource.data.fecha)
+        && request.resource.data.hora in horasValidas()
+        && slotId == idSlotDe(request.resource.data)
+        && existsAfter(/databases/$(database)/documents/turnos/$(request.resource.data.turnoId))
+        && getAfter(/databases/$(database)/documents/turnos/$(request.resource.data.turnoId)).data.slotId == slotId
+        && getAfter(/databases/$(database)/documents/turnos/$(request.resource.data.turnoId)).data.userId == request.auth.uid;
+
       allow update: if false;
-      allow delete: if esAdmin() || (estaLogueado() && resource.data.userId == request.auth.uid);
+
+      // El paciente solo libera su horario si su turno queda cancelado (o ya no existe).
+      allow delete: if esAdmin()
+        || (estaLogueado()
+          && resource.data.userId == request.auth.uid
+          && (!existsAfter(/databases/$(database)/documents/turnos/$(resource.data.turnoId))
+              || getAfter(/databases/$(database)/documents/turnos/$(resource.data.turnoId)).data.estado == 'cancelado'));
     }
   }
 }
