@@ -4,74 +4,117 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { signOut } from "firebase/auth";
+import { collection, doc, onSnapshot, orderBy, query, updateDoc, writeBatch } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
-import { collection, doc, deleteDoc, onSnapshot, query, orderBy } from "firebase/firestore";
+import { useSession } from "@/lib/useSession";
+import { fechaLegible, idSlot } from "@/lib/fechas";
+
+type Estado = "pendiente" | "confirmado" | "atendido";
 
 interface Turno {
   id: string;
-  paciente?: string;
   nombre?: string;
   email?: string;
   motivo?: string;
-  servicio?: string;
-  fecha?: any;
+  fecha?: string;
   hora?: string;
+  estado?: string;
+  slotId?: string;
 }
+
+const COLORES_ESTADO: Record<string, string> = {
+  pendiente: "bg-amber-100 text-amber-800",
+  confirmado: "bg-sky-100 text-sky-800",
+  atendido: "bg-emerald-100 text-emerald-800",
+};
 
 export default function AdminPage() {
   const router = useRouter();
+  const { user, rol, cargando } = useSession();
   const [turnos, setTurnos] = useState<Turno[]>([]);
   const [loading, setLoading] = useState(true);
+  const [aviso, setAviso] = useState<{ texto: string; tipo: "ok" | "error" } | null>(null);
+
+  // Solo entra quien tiene sesión real de Firebase Y rol admin en Firestore.
+  // Además, las reglas de Firestore rechazan las lecturas de cualquier otro.
+  useEffect(() => {
+    if (cargando) return;
+    if (!user || rol !== "admin") {
+      router.replace("/");
+    }
+  }, [cargando, user, rol, router]);
 
   useEffect(() => {
-    const sessionStr = localStorage.getItem("session");
-    const session = sessionStr ? JSON.parse(sessionStr) : null;
-
-    if (!session || session.role !== "admin") {
-      router.push("/");
-      return;
-    }
+    if (cargando || !user || rol !== "admin") return;
 
     const q = query(collection(db, "turnos"), orderBy("fecha", "asc"));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const docsData: Turno[] = snapshot.docs.map((d) => ({
-        id: d.id,
-        ...d.data(),
-      }));
-      setTurnos(docsData);
-      setLoading(false);
-    });
+    const unsubscribe = onSnapshot(
+      q,
+      (snapshot) => {
+        const lista: Turno[] = snapshot.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<Turno, "id">) }));
+        lista.sort((a, b) => ((a.fecha || "") + (a.hora || "")).localeCompare((b.fecha || "") + (b.hora || "")));
+        setTurnos(lista);
+        setLoading(false);
+      },
+      (error) => {
+        console.error(error);
+        setAviso({ texto: "No se pudieron cargar los turnos.", tipo: "error" });
+        setLoading(false);
+      }
+    );
 
     return () => unsubscribe();
-  }, [router]);
+  }, [cargando, user, rol]);
 
-  const eliminarTurno = async (turnoId: string) => {
-    if (!confirm("¿Estás seguro de que querés eliminar este turno?")) return;
-
+  const cambiarEstado = async (turnoId: string, estado: Estado) => {
+    setAviso(null);
     try {
-      await deleteDoc(doc(db, "turnos", turnoId));
-      alert("Turno eliminado correctamente.");
+      await updateDoc(doc(db, "turnos", turnoId), { estado });
     } catch (error) {
       console.error(error);
-      alert("No se pudo eliminar el turno.");
+      setAviso({ texto: "No se pudo actualizar el turno.", tipo: "error" });
+    }
+  };
+
+  const eliminarTurno = async (turno: Turno) => {
+    if (!confirm("¿Estás seguro de que querés eliminar este turno?")) return;
+    setAviso(null);
+
+    try {
+      // Se borra el turno y se libera el horario.
+      const batch = writeBatch(db);
+      batch.delete(doc(db, "turnos", turno.id));
+      if (turno.slotId || (turno.fecha && turno.hora)) {
+        batch.delete(doc(db, "slots", turno.slotId || idSlot(turno.fecha!, turno.hora!)));
+      }
+      await batch.commit();
+      setAviso({ texto: "Turno eliminado correctamente.", tipo: "ok" });
+    } catch (error) {
+      console.error(error);
+      setAviso({ texto: "No se pudo eliminar el turno.", tipo: "error" });
     }
   };
 
   const handleLogout = async () => {
     try {
       await signOut(auth);
-      localStorage.removeItem("session");
       router.replace("/");
     } catch (error) {
       console.error("No se pudo cerrar la sesión de Firebase:", error);
-      alert("No se pudo cerrar la sesión. Intentá nuevamente.");
+      setAviso({ texto: "No se pudo cerrar la sesión. Intentá nuevamente.", tipo: "error" });
     }
   };
+
+  if (cargando || !user || rol !== "admin") {
+    return (
+      <div className="flex-1 flex items-center justify-center text-slate-500">Cargando...</div>
+    );
+  }
 
   return (
     <div className="flex flex-col min-h-screen bg-slate-50">
       <header className="bg-white px-6 py-5 border-b border-slate-200 flex justify-between items-center">
-        <Link href="#" className="text-2xl font-bold text-sky-500">
+        <Link href="/" className="text-2xl font-bold text-sky-500">
           Qué Sonrisa ✨
         </Link>
         <nav className="flex items-center gap-4">
@@ -88,6 +131,17 @@ export default function AdminPage() {
           Desde aquí puedes gestionar los turnos y la información de los pacientes.
         </p>
 
+        {aviso && (
+          <div
+            role="alert"
+            className={`p-3 rounded-xl mb-6 text-center text-sm font-medium ${
+              aviso.tipo === "ok" ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"
+            }`}
+          >
+            {aviso.texto}
+          </div>
+        )}
+
         {loading ? (
           <p className="text-slate-500">Cargando turnos...</p>
         ) : turnos.length === 0 ? (
@@ -95,35 +149,58 @@ export default function AdminPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {turnos.map((turno) => {
-              const fechaTexto = turno.fecha?.toDate
-                ? turno.fecha.toDate().toLocaleDateString("es-AR")
-                : turno.fecha || "Sin fecha";
-
+              const estado = turno.estado || "pendiente";
               return (
                 <div
                   key={turno.id}
-                  className="bg-white border-l-4 border-blue-600 rounded-xl p-6 shadow-md hover:-translate-y-1 transition duration-200 flex flex-col justify-between"
+                  className="bg-white border-l-4 border-blue-600 rounded-xl p-6 shadow-md flex flex-col justify-between"
                 >
                   <div>
-                    <h3 className="text-xl font-bold text-slate-800 mb-2">
-                      {turno.paciente || turno.nombre || "Paciente"}
-                    </h3>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h3 className="text-xl font-bold text-slate-800">{turno.nombre || "Paciente"}</h3>
+                      <span
+                        className={`text-xs font-medium px-2 py-0.5 rounded-full capitalize ${
+                          COLORES_ESTADO[estado] || "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {estado}
+                      </span>
+                    </div>
                     <p className="text-sm text-slate-600 mb-1">
                       <strong className="text-blue-600">Email:</strong> {turno.email || "No indicado"}
                     </p>
                     <p className="text-sm text-slate-600 mb-2">
-                      <strong className="text-blue-600">Razón:</strong> {turno.motivo || turno.servicio || "Consulta"}
+                      <strong className="text-blue-600">Razón:</strong> {turno.motivo || "Consulta"}
                     </p>
                     <p className="font-semibold text-slate-700 mt-2">
-                      📅 {fechaTexto} - ⏰ {turno.hora || "Sin hora"} hs
+                      📅 {turno.fecha ? fechaLegible(turno.fecha) : "Sin fecha"} - ⏰ {turno.hora || "Sin hora"} hs
                     </p>
                   </div>
-                  <button
-                    onClick={() => eliminarTurno(turno.id)}
-                    className="mt-6 bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-xl transition text-sm self-start"
-                  >
-                    Eliminar turno
-                  </button>
+
+                  <div className="mt-6 flex flex-wrap gap-2">
+                    {estado === "pendiente" && (
+                      <button
+                        onClick={() => cambiarEstado(turno.id, "confirmado")}
+                        className="bg-sky-500 hover:bg-sky-600 text-white font-semibold py-2 px-4 rounded-xl transition text-sm"
+                      >
+                        Confirmar
+                      </button>
+                    )}
+                    {estado !== "atendido" && (
+                      <button
+                        onClick={() => cambiarEstado(turno.id, "atendido")}
+                        className="bg-emerald-500 hover:bg-emerald-600 text-white font-semibold py-2 px-4 rounded-xl transition text-sm"
+                      >
+                        Marcar atendido
+                      </button>
+                    )}
+                    <button
+                      onClick={() => eliminarTurno(turno)}
+                      className="bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-xl transition text-sm"
+                    >
+                      Eliminar
+                    </button>
+                  </div>
                 </div>
               );
             })}
