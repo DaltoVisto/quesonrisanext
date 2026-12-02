@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { signOut } from "firebase/auth";
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   query,
@@ -37,6 +38,13 @@ interface MiTurno {
 
 type Aviso = { texto: string; tipo: "ok" | "error" };
 
+const COLORES_ESTADO: Record<string, string> = {
+  pendiente: "bg-amber-100 text-amber-800",
+  confirmado: "bg-sky-100 text-sky-700",
+  atendido: "bg-emerald-100 text-emerald-800",
+  cancelado: "bg-slate-200 text-slate-600",
+};
+
 export default function PanelPage() {
   const router = useRouter();
   const { user, cargando } = useSession();
@@ -49,6 +57,10 @@ export default function PanelPage() {
   const [enviando, setEnviando] = useState(false);
   const [aviso, setAviso] = useState<Aviso | null>(null);
   const [misTurnos, setMisTurnos] = useState<MiTurno[]>([]);
+
+  // Número de la última consulta de horarios: si el usuario cambia de fecha
+  // rápido, las respuestas viejas que llegan tarde se descartan.
+  const peticionHorarios = useRef(0);
 
   // Protección de la pantalla: sin sesión real de Firebase, a /login.
   useEffect(() => {
@@ -86,8 +98,10 @@ export default function PanelPage() {
   // Horarios libres: se leen de la colección "slots" (solo fecha/hora),
   // así no se descargan datos personales de otros pacientes.
   const cargarHorarios = useCallback(async (fechaElegida: string) => {
+    const idPeticion = ++peticionHorarios.current;
     setLoadingHorarios(true);
     const ocupados = new Set<string>();
+    let fallo = false;
     try {
       const q = query(collection(db, "slots"), where("fecha", "==", fechaElegida));
       const snapshot = await getDocs(q);
@@ -97,6 +111,13 @@ export default function PanelPage() {
       });
     } catch (err) {
       console.error(err);
+      fallo = true;
+    }
+
+    // Llegó tarde: el usuario ya eligió otra fecha.
+    if (idPeticion !== peticionHorarios.current) return;
+
+    if (fallo) {
       setAviso({ texto: "No se pudieron cargar los horarios. Intentá de nuevo.", tipo: "error" });
     }
     const libres = horariosFuturos(
@@ -109,12 +130,14 @@ export default function PanelPage() {
 
   const handleFechaChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedDate = e.target.value;
+    peticionHorarios.current++; // invalida cualquier consulta anterior en curso
     setAviso(null);
     setHora("");
 
     if (!selectedDate) {
       setFecha("");
       setHorariosDisponibles([]);
+      setLoadingHorarios(false);
       return;
     }
 
@@ -122,6 +145,7 @@ export default function PanelPage() {
       setAviso({ texto: "El consultorio solo atiende los días martes y jueves.", tipo: "error" });
       setFecha("");
       setHorariosDisponibles([]);
+      setLoadingHorarios(false);
       return;
     }
 
@@ -144,13 +168,30 @@ export default function PanelPage() {
     }
 
     setEnviando(true);
+    const slotId = idSlot(fecha, hora);
+    const slotRef = doc(db, "slots", slotId);
+
+    const avisarHorarioTomado = async () => {
+      setAviso({
+        texto: "Ese horario acaba de ser tomado por otra persona. Elegí otro, por favor.",
+        tipo: "error",
+      });
+      setHora("");
+      await cargarHorarios(fecha);
+    };
+
     try {
-      // Atómico: se crea el "slot" y el turno juntos. Si otro paciente ya
-      // tomó ese horario, el slot existe y las reglas rechazan todo el lote.
-      const slotId = idSlot(fecha, hora);
+      // Si el horario ya existe, otra persona lo tomó antes.
+      if ((await getDoc(slotRef)).exists()) {
+        await avisarHorarioTomado();
+        return;
+      }
+
+      // Atómico: se crea el "slot" y el turno juntos. Si otro paciente toma
+      // ese horario justo ahora, las reglas rechazan todo el lote.
       const turnoRef = doc(collection(db, "turnos"));
       const batch = writeBatch(db);
-      batch.set(doc(db, "slots", slotId), {
+      batch.set(slotRef, {
         fecha,
         hora,
         userId: usuario.uid,
@@ -181,12 +222,21 @@ export default function PanelPage() {
       console.error(err);
       const code = (err as { code?: string })?.code;
       if (code === "permission-denied") {
-        setAviso({
-          texto: "Ese horario acaba de ser tomado por otra persona. Elegí otro, por favor.",
-          tipo: "error",
-        });
-        setHora("");
-        await cargarHorarios(fecha);
+        // Puede ser que alguien tomó el horario en este instante o que falte permiso.
+        let tomado = false;
+        try {
+          tomado = (await getDoc(slotRef)).exists();
+        } catch {
+          tomado = false;
+        }
+        if (tomado) {
+          await avisarHorarioTomado();
+        } else {
+          setAviso({
+            texto: "No se pudo reservar el turno por falta de permisos. Avisale al consultorio.",
+            tipo: "error",
+          });
+        }
       } else {
         setAviso({ texto: "Hubo un problema al procesar tu reserva.", tipo: "error" });
       }
@@ -195,12 +245,14 @@ export default function PanelPage() {
     }
   };
 
+  // Cancelar NO borra el turno: lo marca como "cancelado" (queda el historial)
+  // y libera el horario para otros pacientes.
   const cancelarTurno = async (turno: MiTurno) => {
     if (!confirm(`¿Cancelar tu turno del ${fechaLegible(turno.fecha)} a las ${turno.hora} hs?`)) return;
     setAviso(null);
     try {
       const batch = writeBatch(db);
-      batch.delete(doc(db, "turnos", turno.id));
+      batch.update(doc(db, "turnos", turno.id), { estado: "cancelado" });
       batch.delete(doc(db, "slots", turno.slotId || idSlot(turno.fecha, turno.hora)));
       await batch.commit();
       setAviso({ texto: "Turno cancelado.", tipo: "ok" });
@@ -226,6 +278,8 @@ export default function PanelPage() {
       <div className="flex-1 flex items-center justify-center text-slate-500">Cargando...</div>
     );
   }
+
+  const hoy = hoyISO();
 
   return (
     <div className="flex flex-col min-h-screen">
@@ -263,10 +317,13 @@ export default function PanelPage() {
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="min-w-0">
-                  <label className="block text-sm font-medium mb-1">Día de atención</label>
+                  <label htmlFor="fecha" className="block text-sm font-medium mb-1">
+                    Día de atención
+                  </label>
                   <input
+                    id="fecha"
                     type="date"
-                    min={hoyISO()}
+                    min={hoy}
                     max={maxFechaISO()}
                     value={fecha}
                     onChange={handleFechaChange}
@@ -277,8 +334,11 @@ export default function PanelPage() {
                 </div>
 
                 <div className="min-w-0">
-                  <label className="block text-sm font-medium mb-1">Horarios disponibles</label>
+                  <label htmlFor="hora" className="block text-sm font-medium mb-1">
+                    Horarios disponibles
+                  </label>
                   <select
+                    id="hora"
                     value={hora}
                     onChange={(e) => setHora(e.target.value)}
                     disabled={!fecha || loadingHorarios || horariosDisponibles.length === 0}
@@ -308,9 +368,13 @@ export default function PanelPage() {
               </div>
 
               <div>
-                <label className="block text-sm font-medium mb-1">Motivo de la consulta (Opcional)</label>
+                <label htmlFor="motivo" className="block text-sm font-medium mb-1">
+                  Motivo de la consulta (Opcional)
+                </label>
                 <textarea
+                  id="motivo"
                   rows={3}
+                  maxLength={500}
                   value={motivo}
                   onChange={(e) => setMotivo(e.target.value)}
                   placeholder="Ej: Dolor en una muela, limpieza anual, revisión..."
@@ -334,30 +398,41 @@ export default function PanelPage() {
               <p className="text-slate-500 text-sm">Todavía no tenés turnos reservados.</p>
             ) : (
               <ul className="space-y-3">
-                {misTurnos.map((t) => (
-                  <li
-                    key={t.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4"
-                  >
-                    <div className="min-w-0">
-                      <p className="font-semibold text-slate-800">
-                        📅 {fechaLegible(t.fecha)} - ⏰ {t.hora} hs
-                      </p>
-                      {t.motivo && <p className="text-sm text-slate-500 break-words">{t.motivo}</p>}
-                      <span className="inline-block mt-1 text-xs font-medium px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 capitalize">
-                        {t.estado || "pendiente"}
-                      </span>
-                    </div>
-                    {(t.estado || "pendiente") !== "atendido" && (
-                      <button
-                        onClick={() => cancelarTurno(t)}
-                        className="self-start sm:self-auto text-red-500 font-medium hover:underline text-sm"
-                      >
-                        Cancelar
-                      </button>
-                    )}
-                  </li>
-                ))}
+                {misTurnos.map((t) => {
+                  const estado = t.estado || "pendiente";
+                  const puedeCancelar =
+                    (estado === "pendiente" || estado === "confirmado") && t.fecha >= hoy;
+                  return (
+                    <li
+                      key={t.id}
+                      className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 bg-slate-50 border border-slate-200 rounded-xl p-4 ${
+                        estado === "cancelado" ? "opacity-60" : ""
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-800">
+                          📅 {fechaLegible(t.fecha)} - ⏰ {t.hora} hs
+                        </p>
+                        {t.motivo && <p className="text-sm text-slate-500 break-words">{t.motivo}</p>}
+                        <span
+                          className={`inline-block mt-1 text-xs font-medium px-2 py-0.5 rounded-full capitalize ${
+                            COLORES_ESTADO[estado] || "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {estado}
+                        </span>
+                      </div>
+                      {puedeCancelar && (
+                        <button
+                          onClick={() => cancelarTurno(t)}
+                          className="self-start sm:self-auto text-red-500 font-medium hover:underline text-sm"
+                        >
+                          Cancelar
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
