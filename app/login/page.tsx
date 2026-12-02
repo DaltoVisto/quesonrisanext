@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { FirebaseError } from "firebase/app";
 import { signInWithPopup } from "firebase/auth";
 import { doc, getDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { auth, db, googleProvider } from "@/lib/firebase";
+import { useSession } from "@/lib/useSession";
 
 function getGoogleAuthErrorMessage(error: unknown) {
   if (error instanceof FirebaseError) {
@@ -42,6 +43,15 @@ export default function LoginPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+  const { user, rol, cargando } = useSession();
+
+  // Si ya hay una sesión iniciada, se va directo al panel que corresponde.
+  // No se redirige mientras se está ingresando o si hubo un error al guardar
+  // el perfil, para que el mensaje de error se pueda leer.
+  useEffect(() => {
+    if (cargando || loading || message || !user) return;
+    router.replace(rol === "admin" ? "/admin" : "/panel");
+  }, [cargando, loading, message, user, rol, router]);
 
   const handleGoogleSignIn = async () => {
     setLoading(true);
@@ -81,6 +91,13 @@ export default function LoginPage() {
       setLoading(false);
     }
   };
+
+  // Ya tiene sesión y se lo está redirigiendo: no mostrar el botón de ingreso.
+  if (cargando || (user && !loading && !message)) {
+    return (
+      <div className="flex-1 flex items-center justify-center text-slate-500">Cargando...</div>
+    );
+  }
 
   return (
     <div className="flex flex-col min-h-screen">
