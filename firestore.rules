@@ -13,48 +13,156 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
-    // Perfiles de usuario. El rol "admin" solo se puede asignar a mano
-    // desde la consola de Firebase: nadie puede ascenderse a sí mismo.
+    // ---------- Validación de fechas y horarios ----------
+
+    // "YYYY-MM-DD"
+    function fechaValida(f) {
+      return f is string && f.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // 09:00 a 16:00, cada 30 minutos.
+    function horaValida(h) {
+      return h is string && (h.matches('^(09|1[0-5]):(00|30)$') || h == '16:00');
+    }
+
+    // Martes o jueves. El 1/1/1970 fue jueves, así que contando los
+    // milisegundos desde esa fecha: resto 0 = jueves, resto 5 días = martes.
+    function esDiaDeAtencion(f) {
+      let ms = timestamp.date(int(f[0:4]), int(f[5:7]), int(f[8:10])).toMillis() % 604800000;
+      return ms == 0 || ms == 432000000;
+    }
+
+    // Instante del turno en UTC. El consultorio está en Argentina (UTC-3,
+    // sin horario de verano), por eso se suman 3 horas.
+    function instanteTurno(f, h) {
+      return timestamp.date(int(f[0:4]), int(f[5:7]), int(f[8:10]))
+        + duration.time(int(h[0:2]) + 3, int(h[3:5]), 0, 0);
+    }
+
+    // Fecha y hora reservables: martes/jueves, en horario de atención,
+    // en el futuro y hasta ~60 días adelante (se deja 1 día de margen
+    // por la diferencia de huso horario).
+    function horarioReservable(f, h) {
+      return fechaValida(f)
+        && horaValida(h)
+        && esDiaDeAtencion(f)
+        && instanteTurno(f, h) > request.time
+        && instanteTurno(f, h) <= request.time + duration.value(61, 'd');
+    }
+
+    function idDeSlot(f, h) {
+      return f + '_' + h.replace(':', '');
+    }
+
+    // ---------- Perfiles de usuario ----------
+    // El rol "admin" solo se puede asignar a mano desde la consola de
+    // Firebase: nadie puede ascenderse a sí mismo.
     match /users/{uid} {
       allow read: if estaLogueado() && (request.auth.uid == uid || esAdmin());
       allow create: if estaLogueado()
         && request.auth.uid == uid
-        && request.resource.data.role == 'paciente';
+        && request.resource.data.role == 'paciente'
+        && request.resource.data.keys().hasOnly(['nombre', 'email', 'telefono', 'role', 'creadoEl']);
       allow update: if estaLogueado()
         && request.auth.uid == uid
         && request.resource.data.role == resource.data.role;
       allow delete: if false;
     }
 
-    // Turnos: cada paciente ve y cancela solo los suyos; el admin ve todos.
+    // ---------- Turnos ----------
+    // Cada paciente ve y cancela solo los suyos; el admin ve todos.
+    // Los turnos no se borran al cancelar: pasan a estado "cancelado".
     match /turnos/{turnoId} {
       allow read: if estaLogueado()
         && (resource.data.userId == request.auth.uid || esAdmin());
 
       allow create: if estaLogueado()
+        && request.resource.data.keys().hasOnly(['nombre', 'email', 'userId', 'fecha', 'hora', 'motivo', 'estado', 'slotId', 'creadoEl'])
+        && request.resource.data.keys().hasAll(['nombre', 'email', 'userId', 'fecha', 'hora', 'motivo', 'estado', 'slotId', 'creadoEl'])
         && request.resource.data.userId == request.auth.uid
         && request.resource.data.estado == 'pendiente'
-        && request.resource.data.slotId is string
-        && existsAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId))
-        && getAfter(/databases/$(database)/documents/slots/$(request.resource.data.slotId)).data.userId == request.auth.uid;
+        && request.resource.data.creadoEl == request.time
+        // Nombre y email salen de la cuenta de Google, no de lo que mande el navegador.
+        && request.resource.data.email == ('email' in request.auth.token ? request.auth.token.email : '')
+        && request.resource.data.nombre == ('name' in request.auth.token ? request.auth.token.name : 'Usuario sin nombre')
+        && request.resource.data.motivo is string
+        && request.resource.data.motivo.size() <= 500
+        && horarioReservable(request.resource.data.fecha, request.resource.data.hora)
+        && request.resource.data.slotId == idDeSlot(request.resource.data.fecha, request.resource.data.hora)
+        && slotDelTurnoNuevo(turnoId);
 
-      // El admin solo puede cambiar el estado del turno.
-      allow update: if esAdmin()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado']);
+      // Admin: solo cambia el estado (y no reabre turnos cancelados).
+      // Paciente: solo puede cancelar un turno propio que todavía no pasó.
+      allow update: if (esAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
+          && resource.data.get('estado', 'pendiente') != 'cancelado'
+          && request.resource.data.estado in ['pendiente', 'confirmado', 'atendido'])
+        || (estaLogueado()
+          && resource.data.userId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['estado'])
+          && request.resource.data.estado == 'cancelado'
+          && resource.data.get('estado', 'pendiente') in ['pendiente', 'confirmado']
+          && instanteTurno(resource.data.fecha, resource.data.hora) > request.time);
 
-      allow delete: if esAdmin() || (estaLogueado() && resource.data.userId == request.auth.uid);
+      allow delete: if esAdmin();
     }
 
+    // El slot que se crea junto con un turno nuevo (misma operación) debe
+    // ser del mismo usuario, apuntar a este turno y tener su misma fecha y hora.
+    // Además no tiene que existir de antes.
+    function slotDelTurnoNuevo(turnoId) {
+      let t = request.resource.data;
+      let slotPath = /databases/$(database)/documents/slots/$(t.slotId);
+      return !exists(slotPath)
+        && existsAfter(slotPath)
+        && getAfter(slotPath).data.userId == request.auth.uid
+        && getAfter(slotPath).data.turnoId == turnoId
+        && getAfter(slotPath).data.fecha == t.fecha
+        && getAfter(slotPath).data.hora == t.hora;
+    }
+
+    // ---------- Slots ----------
     // Un documento por horario ocupado (id = fecha_HHMM). Como "create" falla
     // si el documento ya existe, dos pacientes no pueden tomar el mismo horario.
     // Solo guarda fecha/hora: no expone datos personales de otros pacientes.
     match /slots/{slotId} {
       allow read: if estaLogueado();
+
+      // Solo se puede crear un slot junto con su turno (misma operación).
       allow create: if estaLogueado()
+        && request.resource.data.keys().hasOnly(['fecha', 'hora', 'userId', 'turnoId'])
+        && request.resource.data.keys().hasAll(['fecha', 'hora', 'userId', 'turnoId'])
         && request.resource.data.userId == request.auth.uid
-        && slotId == request.resource.data.fecha + '_' + request.resource.data.hora.replace(':', '');
+        && request.resource.data.turnoId is string
+        && horarioReservable(request.resource.data.fecha, request.resource.data.hora)
+        && slotId == idDeSlot(request.resource.data.fecha, request.resource.data.hora)
+        && turnoDelSlotNuevo(slotId);
+
       allow update: if false;
-      allow delete: if esAdmin() || (estaLogueado() && resource.data.userId == request.auth.uid);
+
+      // El paciente libera su horario solo si en la misma operación cancela el turno.
+      allow delete: if esAdmin()
+        || (estaLogueado()
+          && resource.data.userId == request.auth.uid
+          && turnoCanceladoDelSlot(slotId, resource.data.turnoId));
+    }
+
+    function turnoDelSlotNuevo(slotId) {
+      let s = request.resource.data;
+      let turnoPath = /databases/$(database)/documents/turnos/$(s.turnoId);
+      return !exists(turnoPath)
+        && existsAfter(turnoPath)
+        && getAfter(turnoPath).data.userId == request.auth.uid
+        && getAfter(turnoPath).data.slotId == slotId
+        && getAfter(turnoPath).data.fecha == s.fecha
+        && getAfter(turnoPath).data.hora == s.hora;
+    }
+
+    function turnoCanceladoDelSlot(slotId, turnoId) {
+      let turnoPath = /databases/$(database)/documents/turnos/$(turnoId);
+      return existsAfter(turnoPath)
+        && getAfter(turnoPath).data.slotId == slotId
+        && getAfter(turnoPath).data.estado == 'cancelado';
     }
   }
 }

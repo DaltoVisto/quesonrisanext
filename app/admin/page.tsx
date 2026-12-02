@@ -9,6 +9,7 @@ import { auth, db } from "@/lib/firebase";
 import { useSession } from "@/lib/useSession";
 import { fechaLegible, idSlot } from "@/lib/fechas";
 
+// "cancelado" lo pone el paciente al cancelar; el admin no lo cambia.
 type Estado = "pendiente" | "confirmado" | "atendido";
 
 interface Turno {
@@ -26,6 +27,7 @@ const COLORES_ESTADO: Record<string, string> = {
   pendiente: "bg-amber-100 text-amber-800",
   confirmado: "bg-sky-100 text-sky-800",
   atendido: "bg-emerald-100 text-emerald-800",
+  cancelado: "bg-slate-200 text-slate-600",
 };
 
 export default function AdminPage() {
@@ -81,10 +83,11 @@ export default function AdminPage() {
     setAviso(null);
 
     try {
-      // Se borra el turno y se libera el horario.
+      // Se borra el turno y, si sigue activo, se libera el horario. Un turno
+      // cancelado ya liberó su horario: ese slot puede ser de otro paciente.
       const batch = writeBatch(db);
       batch.delete(doc(db, "turnos", turno.id));
-      if (turno.slotId || (turno.fecha && turno.hora)) {
+      if (turno.estado !== "cancelado" && (turno.slotId || (turno.fecha && turno.hora))) {
         batch.delete(doc(db, "slots", turno.slotId || idSlot(turno.fecha!, turno.hora!)));
       }
       await batch.commit();
@@ -128,7 +131,7 @@ export default function AdminPage() {
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
         <h2 className="text-2xl sm:text-3xl font-bold text-blue-600 mb-2">Bienvenido al Panel de Administración</h2>
         <p className="text-slate-500 text-sm sm:text-base mb-6 sm:mb-8">
-          Desde aquí puedes gestionar los turnos y la información de los pacientes.
+          Desde aquí podés gestionar los turnos y la información de los pacientes.
         </p>
 
         {aviso && (
@@ -150,10 +153,13 @@ export default function AdminPage() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
             {turnos.map((turno) => {
               const estado = turno.estado || "pendiente";
+              const cancelado = estado === "cancelado";
               return (
                 <div
                   key={turno.id}
-                  className="bg-white border-l-4 border-blue-600 rounded-xl p-5 sm:p-6 shadow-md flex flex-col justify-between min-w-0"
+                  className={`bg-white border-l-4 rounded-xl p-5 sm:p-6 shadow-md flex flex-col justify-between min-w-0 ${
+                    cancelado ? "border-slate-300 opacity-75" : "border-blue-600"
+                  }`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2 mb-2">
@@ -175,6 +181,9 @@ export default function AdminPage() {
                     <p className="font-semibold text-slate-700 mt-2">
                       📅 {turno.fecha ? fechaLegible(turno.fecha) : "Sin fecha"} - ⏰ {turno.hora || "Sin hora"} hs
                     </p>
+                    {cancelado && (
+                      <p className="text-xs text-slate-500 mt-2">El paciente canceló este turno. El horario quedó libre.</p>
+                    )}
                   </div>
 
                   <div className="mt-6 flex flex-wrap gap-2">
@@ -186,7 +195,7 @@ export default function AdminPage() {
                         Confirmar
                       </button>
                     )}
-                    {estado !== "atendido" && (
+                    {estado !== "atendido" && !cancelado && (
                       <button
                         onClick={() => cambiarEstado(turno.id, "atendido")}
                         className="bg-emerald-500 hover:bg-emerald-600 text-white font-semibold py-2 px-4 rounded-xl transition text-sm"

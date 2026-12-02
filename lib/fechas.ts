@@ -60,6 +60,14 @@ export function horariosFuturos(fecha: string, horarios: string[]): string[] {
   });
 }
 
+/** true si la fecha y hora del turno todavía no pasaron (hora local). */
+export function esFuturo(fecha: string, hora: string): boolean {
+  const [yyyy, mm, dd] = fecha.split("-").map(Number);
+  const [hh, min] = hora.split(":").map(Number);
+  if ([yyyy, mm, dd, hh, min].some((n) => Number.isNaN(n))) return false;
+  return new Date(yyyy, mm - 1, dd, hh, min).getTime() > Date.now();
+}
+
 /** ID del documento que "reserva" un horario: uno solo por fecha+hora. */
 export function idSlot(fecha: string, hora: string): string {
   return `${fecha}_${hora.replace(":", "")}`;
